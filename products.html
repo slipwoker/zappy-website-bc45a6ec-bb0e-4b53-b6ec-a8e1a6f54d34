@@ -230,6 +230,9 @@
   var ECOM_MODE = "full";
   var IS_CATALOG = false;
   var IS_FULL = true;
+  var DIRECT_GA = false;
+  var DIRECT_META = false;
+  var GA_SEND_TO = "";
 
   var ECOM_ALIAS = {
     begin_checkout: 'checkout_started',
@@ -475,16 +478,18 @@
   }
   window.zappyFlushPendingMetaEvents = flushPendingMetaEvents;
 
-  var metaFlushAttempts = 0;
-  var metaFlushTimer = setInterval(function() {
-    metaFlushAttempts++;
-    flushPendingMetaEvents();
-    var pendingLen = 0;
-    try { pendingLen = (window.__zappyPendingMetaEvents || []).length; } catch (e) {}
-    if ((pendingLen === 0 && typeof window.fbq === 'function') || metaFlushAttempts > 60) {
-      clearInterval(metaFlushTimer);
-    }
-  }, 500);
+  if (DIRECT_META) {
+    var metaFlushAttempts = 0;
+    var metaFlushTimer = setInterval(function() {
+      metaFlushAttempts++;
+      flushPendingMetaEvents();
+      var pendingLen = 0;
+      try { pendingLen = (window.__zappyPendingMetaEvents || []).length; } catch (e) {}
+      if ((pendingLen === 0 && typeof window.fbq === 'function') || metaFlushAttempts > 60) {
+        clearInterval(metaFlushTimer);
+      }
+    }, 500);
+  }
 
   /**
    * Fire a marketing event to first-party analytics + GA4/GTM/Meta when present.
@@ -524,7 +529,9 @@
         } catch (e1) {}
       }
 
-      // GTM / dataLayer — platform-standard ecommerce event names
+      // GTM / dataLayer — platform-standard ecommerce event names.
+      // Always push. A bare gtag.js snippet ignores plain event objects;
+      // a GTM container is what turns them into GA4/Ads hits.
       if (!purchaseAlreadySent) {
         try {
           window.dataLayer = window.dataLayer || [];
@@ -535,9 +542,12 @@
             if (ga4ForGtm.value != null) ecommerce.value = ga4ForGtm.value;
             if (ga4ForGtm.currency) ecommerce.currency = ga4ForGtm.currency;
             if (ga4ForGtm.items) ecommerce.items = ga4ForGtm.items;
+            // Clear first so GTM does not merge this hit with the previous ecommerce object.
+            window.dataLayer.push({ ecommerce: null });
             window.dataLayer.push({ event: plat.gtm, ecommerce: ecommerce });
             // Secondary Zappy-specific trigger for merchants who want it
             if (eventId === 'checkout_complete' || eventId === 'checkout_started') {
+              window.dataLayer.push({ ecommerce: null });
               window.dataLayer.push({ event: eventId, ecommerce: ecommerce });
             }
           } else {
@@ -549,31 +559,49 @@
           }
         } catch (e2) {}
 
-        // GA4 gtag
-        try {
-          if (typeof window.gtag === 'function') {
-            window.gtag('event', plat.ga4, buildGa4Params(eventId, metadata));
-          }
-        } catch (e3) {}
+        // Direct Google Analytics snippet only. GTM also defines window.gtag;
+        // calling it then sends the same event again to every Google tag the
+        // container loaded. send_to keeps a direct GA install off those tags
+        // when the merchant also has GTM.
+        if (DIRECT_GA) {
+          try {
+            if (typeof window.gtag === 'function') {
+              var gaParams = buildGa4Params(eventId, metadata);
+              if (GA_SEND_TO && gaParams && typeof gaParams === 'object') {
+                var gaCopy = {};
+                for (var gk in gaParams) {
+                  if (Object.prototype.hasOwnProperty.call(gaParams, gk)) gaCopy[gk] = gaParams[gk];
+                }
+                gaCopy.send_to = GA_SEND_TO;
+                gaParams = gaCopy;
+              }
+              window.gtag('event', plat.ga4, gaParams);
+            }
+          } catch (e3) {}
+        }
 
         if (oid) markPurchaseFired(oid);
       }
 
-      // Meta Pixel — live sites lazy-load fbq after marketing consent. If the
-      // stub is not defined yet, queue and flush when the pixel arrives.
-      try {
-        if (purchaseMetaAlreadySent) {
-          // already delivered to Meta
-        } else {
-          var metaParams = buildMetaParams(eventId, metadata);
-          if (typeof window.fbq === 'function') {
-            window.fbq('track', plat.meta, metaParams);
-            if (oid) markPurchaseMetaFired(oid);
+      // Meta Pixel — only the Zappy pixel integration. A pixel pasted inside
+      // GTM already initializes fbq; calling it from here would double-count.
+      // Live sites lazy-load fbq after marketing consent. If the stub is not
+      // defined yet, queue and flush when the pixel arrives.
+      if (DIRECT_META) {
+        try {
+          if (purchaseMetaAlreadySent) {
+            // already delivered to Meta
           } else {
-            enqueueMetaEvent(plat.meta, metaParams, eventId === 'checkout_complete' ? oid : null);
+            var metaParams = buildMetaParams(eventId, metadata);
+            if (typeof window.fbq === 'function') {
+              window.fbq('track', plat.meta, metaParams);
+              if (oid) markPurchaseMetaFired(oid);
+            } else {
+              enqueueMetaEvent(plat.meta, metaParams, eventId === 'checkout_complete' ? oid : null);
+            }
           }
-        }
-      } catch (e4) {}
+        } catch (e4) {}
+      }
     } catch (err) {}
   };
 
@@ -687,7 +715,7 @@
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:title" content="מוצרים" />
     <meta name="twitter:description" content="המוצרים שלנו - ZY SKATE CLUB" />
-    <script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"LocalBusiness","@id":"https://zy-skate-club.co.il#organization","name":"ZY SKATE CLUB","url":"https://zy-skate-club.co.il","description":"A skateboard shop catering to skateboarding enthusiasts. The business revolves around skateboarding culture, offering products and services related to the sport. The brand likely carries an urban, street-culture vibe that resonates with the skateboarding community.","address":{"@type":"PostalAddress","streetAddress":"שבי ציון 10, זכרון יעקוב, Israel, 30900, Israel"},"contactPoint":[{"@type":"ContactPoint","contactType":"customer service","email":"emil.nuriel01@gmail.com","telephone":"0545309274"}]},{"@type":"WebSite","@id":"https://zy-skate-club.co.il#website","url":"https://zy-skate-club.co.il","name":"ZY SKATE CLUB","publisher":{"@id":"https://zy-skate-club.co.il#organization"}},{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Home","item":"https://zy-skate-club.co.il"},{"@type":"ListItem","position":2,"name":"Products","item":"https://zy-skate-club.co.il/products"}]},{"@type":"ItemList","@id":"https://zy-skate-club.co.il/products#itemlist","numberOfItems":57,"itemListElement":[{"@type":"ListItem","position":1,"url":"https://zy-skate-club.co.il/product/gryp-santa-cruz-t5inhu","name":"גריפ - Santa Cruz"},{"@type":"ListItem","position":2,"url":"https://zy-skate-club.co.il/product/verb-skyytbvrd-mydh-8-dflxcx","name":"VERB -  סקייטבורד מידה 8"},{"@type":"ListItem","position":3,"url":"https://zy-skate-club.co.il/product/mob-gryp-lkrsh-skyytbvrd-5xuaze","name":"MOB - גריפ לקרש סקייטבורד"},{"@type":"ListItem","position":4,"url":"https://zy-skate-club.co.il/product/kfd-kvmplt-mydh-75-36nrld","name":"KFD - קומפלט מידה 7.5"},{"@type":"ListItem","position":5,"url":"https://zy-skate-club.co.il/product/kfd-kvmplt-mydh-8-eowl3s","name":"KFD - קומפלט מידה 8"},{"@type":"ListItem","position":6,"url":"https://zy-skate-club.co.il/product/kvmplt-chocolate-mydh-775-kywpfq","name":"קומפלט - Chocolate מידה 7.75"},{"@type":"ListItem","position":7,"url":"https://zy-skate-club.co.il/product/kvmpt-snth-krvz-mydh-775-7wnly1","name":"קומפט סנטה קרוז מידה 7.75"},{"@type":"ListItem","position":8,"url":"https://zy-skate-club.co.il/product/kvmplt-kfd-9e4aw4","name":"קומפלט KFD "},{"@type":"ListItem","position":9,"url":"https://zy-skate-club.co.il/product/chvltst-zy-skate-club-da66i1","name":"חולצת - ZY SKATE CLUB"},{"@type":"ListItem","position":10,"url":"https://zy-skate-club.co.il/product/zion-krsh-mydh-8125-riorl7","name":"ZION - קרש מידה 8.125"},{"@type":"ListItem","position":11,"url":"https://zy-skate-club.co.il/product/zion-krsh-mydh-8125-e4h3d6","name":"ZION - קרש מידה 8.125"},{"@type":"ListItem","position":12,"url":"https://zy-skate-club.co.il/product/zion-krsh-mydh-8125-0vqjkm","name":"ZION - קרש מידה 8.125"},{"@type":"ListItem","position":13,"url":"https://zy-skate-club.co.il/product/zion-krsh-mydh-85-frsyom","name":"ZION - קרש מידה 8.5"},{"@type":"ListItem","position":14,"url":"https://zy-skate-club.co.il/product/zion-krsh-mydh-80-w8pilk","name":"ZION קרש מידה 8.0"},{"@type":"ListItem","position":15,"url":"https://zy-skate-club.co.il/product/zion-krsh-mydh-80-nr1pvp","name":"ZION קרש מידה 8.0"},{"@type":"ListItem","position":16,"url":"https://zy-skate-club.co.il/product/zion-krsh-mydh-80-ux73bt","name":"ZION קרש מידה 8.0"},{"@type":"ListItem","position":17,"url":"https://zy-skate-club.co.il/product/zion-krsh-mydh-80-68si73","name":"ZION קרש מידה 8.0"},{"@type":"ListItem","position":18,"url":"https://zy-skate-club.co.il/product/zion-krsh-mydh-80-55yh6t","name":"ZION קרש מידה 8.0"},{"@type":"ListItem","position":19,"url":"https://zy-skate-club.co.il/product/zion-krsh-mydh-80-59evlm","name":"ZION קרש מידה 8.0"},{"@type":"ListItem","position":20,"url":"https://zy-skate-club.co.il/product/boulevard-80-krsh-lskyytbvrd-jcggl9","name":"Boulevard -  8.0 קרש לסקייטבורד "},{"@type":"ListItem","position":21,"url":"https://zy-skate-club.co.il/product/boulevard-80-krsh-lskyytbvrd-xfs1de","name":"Boulevard -  8.0 קרש לסקייטבורד "},{"@type":"ListItem","position":22,"url":"https://zy-skate-club.co.il/product/zion-krsh-skyytbvrd-825-bri0s1","name":"ZION - קרש סקייטבורד 8.25"},{"@type":"ListItem","position":23,"url":"https://zy-skate-club.co.il/product/stereo-825-krsh-mktsvay-lskyytbvrd-1o9hge","name":"Stereo - 8.25 קרש מקצועי לסקייטבורד"},{"@type":"ListItem","position":24,"url":"https://zy-skate-club.co.il/product/stereo-825-krsh-mktsvay-lskyytbvrd-e55inn","name":"Stereo - 8.25 קרש מקצועי לסקייטבורד"},{"@type":"ListItem","position":25,"url":"https://zy-skate-club.co.il/product/boulevard-825-krsh-lskyytbvrd-8bea4w","name":"Boulevard -  8.25 קרש לסקייטבורד "},{"@type":"ListItem","position":26,"url":"https://zy-skate-club.co.il/product/santa-cruz-krsh-lskyytbvrd-bmydh-825-ness6a","name":"Santa Cruz - קרש לסקייטבורד במידה 8.25"},{"@type":"ListItem","position":27,"url":"https://zy-skate-club.co.il/product/santa-cruz-krsh-lskyytbvrd-bmydh-825-wbrlmu","name":"Santa Cruz - קרש לסקייטבורד במידה 8.25"},{"@type":"ListItem","position":28,"url":"https://zy-skate-club.co.il/product/krsh-jart-mydh-825-714pk9","name":"קרש Jart מידה  8.25"},{"@type":"ListItem","position":29,"url":"https://zy-skate-club.co.il/product/creature-krsh-lskyytbvrd-bmydh-825-j1dck1","name":"Creature - קרש לסקייטבורד במידה 8.25"},{"@type":"ListItem","position":30,"url":"https://zy-skate-club.co.il/product/boulevard-825-krsh-lskyytbvrd-3tkjli","name":"Boulevard -  8.25 קרש לסקייטבורד "},{"@type":"ListItem","position":31,"url":"https://zy-skate-club.co.il/product/bones-glglym-100a-53mm-800avi","name":"BONES - גלגלים 100A 53mm"},{"@type":"ListItem","position":32,"url":"https://zy-skate-club.co.il/product/bones-glglym-lskyytbvrd-stf-v2-99a-oynnk3","name":"Bones - גלגלים לסקייטבורד STF V2 99A"},{"@type":"ListItem","position":33,"url":"https://zy-skate-club.co.il/product/krux-tsyrym-lskyytbvrd-bmydh-144-sd713r","name":"Krux - צירים לסקייטבורד במידה 144"},{"@type":"ListItem","position":34,"url":"https://zy-skate-club.co.il/product/bronson-lagrym-lskyytbvrd-jgfkw3","name":"Bronson - לאגרים לסקייטבורד"},{"@type":"ListItem","position":35,"url":"https://zy-skate-club.co.il/product/bones-lagrym-lskyytbvrd-reds-dahkb7","name":"Bones - לאגרים לסקייטבורד Reds"},{"@type":"ListItem","position":36,"url":"https://zy-skate-club.co.il/product/shake-junt-lagrym-lskyytbvrd-fe3xx9","name":"Shake Junt - לאגרים לסקייטבורד  "},{"@type":"ListItem","position":37,"url":"https://zy-skate-club.co.il/product/tool-tshvb-ngzeja","name":"TOOL צהוב "},{"@type":"ListItem","position":38,"url":"https://zy-skate-club.co.il/product/brgym-briza-cczczw","name":"ברגים BRIZA"},{"@type":"ListItem","position":39,"url":"https://zy-skate-club.co.il/product/brgym-bolts-wanw22","name":"ברגים BOLTS "},{"@type":"ListItem","position":40,"url":"https://zy-skate-club.co.il/product/mgnym-mydh-s-13ea8b","name":"מגנים מידה S"},{"@type":"ListItem","position":41,"url":"https://zy-skate-club.co.il/product/briza-offer-or-53-mm-pro-04djyk","name":"BRIZA OFFER OR 53 MM PRO"},{"@type":"ListItem","position":42,"url":"https://zy-skate-club.co.il/product/briza-snakecat-55-mm-104a-3ufdm5","name":"BRIZA SNAKECAT 55 MM 104A"},{"@type":"ListItem","position":43,"url":"https://zy-skate-club.co.il/product/briza-playground-new-nr7gzj","name":"Briza playground new"},{"@type":"ListItem","position":44,"url":"https://zy-skate-club.co.il/product/briza-x-hypnotize-52-mm-nr4mac","name":"BRIZA X HYPNOTIZE 52 MM"},{"@type":"ListItem","position":45,"url":"https://zy-skate-club.co.il/product/mysby-bryzh-prv-drwebp","name":"מיסבי בריזה פרו"},{"@type":"ListItem","position":46,"url":"https://zy-skate-club.co.il/product/mysbym-mdgm-santo-pro-fexxj3","name":"מיסבים מדגם SANTO PRO"},{"@type":"ListItem","position":47,"url":"https://zy-skate-club.co.il/product/tsyrym-krux-bmydh-144-c8bqrk","name":"צירים Krux במידה 144"},{"@type":"ListItem","position":48,"url":"https://zy-skate-club.co.il/product/tsyrym-silver-hollow-mydh-144-6rns93","name":"צירים - Silver Hollow מידה 144"},{"@type":"ListItem","position":49,"url":"https://zy-skate-club.co.il/product/tsyrym-silver-hollow-mydh-139-jpiuuu","name":"צירים - Silver Hollow מידה 139"},{"@type":"ListItem","position":50,"url":"https://zy-skate-club.co.il/product/tsyrym-silver-hollow-mydh-139-p0kzk6","name":"צירים - Silver Hollow מידה 139"},{"@type":"ListItem","position":51,"url":"https://zy-skate-club.co.il/product/tsyrym-independent-mydh-139-n2pprf","name":"צירים Independent מידה 139"},{"@type":"ListItem","position":52,"url":"https://zy-skate-club.co.il/product/tsyrym-independent-mydh-144-u6a3hx","name":"צירים Independent מידה 144"},{"@type":"ListItem","position":53,"url":"https://zy-skate-club.co.il/product/tsyrym-independent-mydh-144-6extlx","name":"צירים Independent מידה 144"},{"@type":"ListItem","position":54,"url":"https://zy-skate-club.co.il/product/ksdh-mydh-l-61x8ln","name":"קסדה מידה L"},{"@type":"ListItem","position":55,"url":"https://zy-skate-club.co.il/product/boulevard-825-krsh-lskyytbvrd-40j7ov","name":"Boulevard -  8.25 קרש לסקייטבורד "},{"@type":"ListItem","position":56,"url":"https://zy-skate-club.co.il/product/tsyrym-independent-hollow-mydh-144-2uakry","name":"צירים Independent Hollow מידה 144"},{"@type":"ListItem","position":57,"url":"https://zy-skate-club.co.il/product/krsh-mchbrt-snth-krvz-825-f5e6dw","name":"קרש מחברת סנטה קרוז 8.25"}]}]}</script>
+    <script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"LocalBusiness","@id":"https://zy-skate-club.co.il#organization","name":"ZY SKATE CLUB","url":"https://zy-skate-club.co.il","description":"A skateboard shop catering to skateboarding enthusiasts. The business revolves around skateboarding culture, offering products and services related to the sport. The brand likely carries an urban, street-culture vibe that resonates with the skateboarding community.","address":{"@type":"PostalAddress","streetAddress":"שבי ציון 10, זכרון יעקוב, Israel, 30900, Israel"},"contactPoint":[{"@type":"ContactPoint","contactType":"customer service","email":"emil.nuriel01@gmail.com","telephone":"0545309274"}]},{"@type":"WebSite","@id":"https://zy-skate-club.co.il#website","url":"https://zy-skate-club.co.il","name":"ZY SKATE CLUB","publisher":{"@id":"https://zy-skate-club.co.il#organization"}},{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Home","item":"https://zy-skate-club.co.il"},{"@type":"ListItem","position":2,"name":"Products","item":"https://zy-skate-club.co.il/products"}]},{"@type":"ItemList","@id":"https://zy-skate-club.co.il/products#itemlist","numberOfItems":57,"itemListElement":[{"@type":"ListItem","position":1,"url":"https://zy-skate-club.co.il/product/gryp-santa-cruz-t5inhu","name":"גריפ - Santa Cruz"},{"@type":"ListItem","position":2,"url":"https://zy-skate-club.co.il/product/verb-skyytbvrd-mydh-8-dflxcx","name":"VERB -  סקייטבורד מידה 8"},{"@type":"ListItem","position":3,"url":"https://zy-skate-club.co.il/product/mob-gryp-lkrsh-skyytbvrd-5xuaze","name":"MOB - גריפ לקרש סקייטבורד"},{"@type":"ListItem","position":4,"url":"https://zy-skate-club.co.il/product/kfd-kvmplt-mydh-75-36nrld","name":"KFD - קומפלט מידה 7.5"},{"@type":"ListItem","position":5,"url":"https://zy-skate-club.co.il/product/kfd-kvmplt-mydh-8-eowl3s","name":"KFD - קומפלט מידה 8"},{"@type":"ListItem","position":6,"url":"https://zy-skate-club.co.il/product/kvmplt-chocolate-mydh-775-kywpfq","name":"קומפלט - Chocolate מידה 7.75"},{"@type":"ListItem","position":7,"url":"https://zy-skate-club.co.il/product/kvmpt-snth-krvz-mydh-775-7wnly1","name":"קומפט סנטה קרוז מידה 7.75"},{"@type":"ListItem","position":8,"url":"https://zy-skate-club.co.il/product/kvmplt-kfd-9e4aw4","name":"קומפלט KFD "},{"@type":"ListItem","position":9,"url":"https://zy-skate-club.co.il/product/chvltst-zy-skate-club-da66i1","name":"חולצת - ZY SKATE CLUB"},{"@type":"ListItem","position":10,"url":"https://zy-skate-club.co.il/product/zion-krsh-mydh-8125-riorl7","name":"ZION - קרש מידה 8.125"},{"@type":"ListItem","position":11,"url":"https://zy-skate-club.co.il/product/zion-krsh-mydh-8125-e4h3d6","name":"ZION - קרש מידה 8.125"},{"@type":"ListItem","position":12,"url":"https://zy-skate-club.co.il/product/zion-krsh-mydh-8125-0vqjkm","name":"ZION - קרש מידה 8.125"},{"@type":"ListItem","position":13,"url":"https://zy-skate-club.co.il/product/zion-krsh-mydh-85-frsyom","name":"ZION - קרש מידה 8.5"},{"@type":"ListItem","position":14,"url":"https://zy-skate-club.co.il/product/zion-krsh-mydh-80-w8pilk","name":"ZION קרש מידה 8.0"},{"@type":"ListItem","position":15,"url":"https://zy-skate-club.co.il/product/zion-krsh-mydh-80-nr1pvp","name":"ZION קרש מידה 8.0"},{"@type":"ListItem","position":16,"url":"https://zy-skate-club.co.il/product/zion-krsh-mydh-80-ux73bt","name":"ZION קרש מידה 8.0"},{"@type":"ListItem","position":17,"url":"https://zy-skate-club.co.il/product/zion-krsh-mydh-80-68si73","name":"ZION קרש מידה 8.0"},{"@type":"ListItem","position":18,"url":"https://zy-skate-club.co.il/product/zion-krsh-mydh-80-55yh6t","name":"ZION קרש מידה 8.0"},{"@type":"ListItem","position":19,"url":"https://zy-skate-club.co.il/product/zion-krsh-mydh-80-59evlm","name":"ZION קרש מידה 8.0"},{"@type":"ListItem","position":20,"url":"https://zy-skate-club.co.il/product/boulevard-80-krsh-lskyytbvrd-jcggl9","name":"Boulevard -  8.0 קרש לסקייטבורד "},{"@type":"ListItem","position":21,"url":"https://zy-skate-club.co.il/product/boulevard-80-krsh-lskyytbvrd-xfs1de","name":"Boulevard -  8.0 קרש לסקייטבורד "},{"@type":"ListItem","position":22,"url":"https://zy-skate-club.co.il/product/zion-krsh-skyytbvrd-825-bri0s1","name":"ZION - קרש סקייטבורד 8.25"},{"@type":"ListItem","position":23,"url":"https://zy-skate-club.co.il/product/stereo-825-krsh-mktsvay-lskyytbvrd-1o9hge","name":"Stereo - 8.25 קרש מקצועי לסקייטבורד"},{"@type":"ListItem","position":24,"url":"https://zy-skate-club.co.il/product/stereo-825-krsh-mktsvay-lskyytbvrd-e55inn","name":"Stereo - 8.25 קרש מקצועי לסקייטבורד"},{"@type":"ListItem","position":25,"url":"https://zy-skate-club.co.il/product/boulevard-825-krsh-lskyytbvrd-8bea4w","name":"Boulevard -  8.25 קרש לסקייטבורד "},{"@type":"ListItem","position":26,"url":"https://zy-skate-club.co.il/product/santa-cruz-krsh-lskyytbvrd-bmydh-825-ness6a","name":"Santa Cruz - קרש לסקייטבורד במידה 8.25"},{"@type":"ListItem","position":27,"url":"https://zy-skate-club.co.il/product/santa-cruz-krsh-lskyytbvrd-bmydh-825-wbrlmu","name":"Santa Cruz - קרש לסקייטבורד במידה 8.25"},{"@type":"ListItem","position":28,"url":"https://zy-skate-club.co.il/product/krsh-jart-mydh-825-714pk9","name":"קרש Jart מידה  8.25"},{"@type":"ListItem","position":29,"url":"https://zy-skate-club.co.il/product/creature-krsh-lskyytbvrd-bmydh-825-j1dck1","name":"Creature - קרש לסקייטבורד במידה 8.25"},{"@type":"ListItem","position":30,"url":"https://zy-skate-club.co.il/product/boulevard-825-krsh-lskyytbvrd-3tkjli","name":"Boulevard -  8.25 קרש לסקייטבורד "},{"@type":"ListItem","position":31,"url":"https://zy-skate-club.co.il/product/bones-glglym-100a-53mm-800avi","name":"BONES - גלגלים 100A 53mm"},{"@type":"ListItem","position":32,"url":"https://zy-skate-club.co.il/product/bones-glglym-lskyytbvrd-stf-v2-99a-oynnk3","name":"Bones - גלגלים לסקייטבורד STF V2 99A"},{"@type":"ListItem","position":33,"url":"https://zy-skate-club.co.il/product/krux-tsyrym-lskyytbvrd-bmydh-144-sd713r","name":"Krux - צירים לסקייטבורד במידה 144"},{"@type":"ListItem","position":34,"url":"https://zy-skate-club.co.il/product/bronson-lagrym-lskyytbvrd-jgfkw3","name":"Bronson - לאגרים לסקייטבורד"},{"@type":"ListItem","position":35,"url":"https://zy-skate-club.co.il/product/bones-lagrym-lskyytbvrd-reds-dahkb7","name":"Bones - לאגרים לסקייטבורד Reds"},{"@type":"ListItem","position":36,"url":"https://zy-skate-club.co.il/product/shake-junt-lagrym-lskyytbvrd-fe3xx9","name":"Shake Junt - לאגרים לסקייטבורד  "},{"@type":"ListItem","position":37,"url":"https://zy-skate-club.co.il/product/tool-tshvb-ngzeja","name":"TOOL צהוב "},{"@type":"ListItem","position":38,"url":"https://zy-skate-club.co.il/product/brgym-briza-cczczw","name":"ברגים BRIZA"},{"@type":"ListItem","position":39,"url":"https://zy-skate-club.co.il/product/brgym-bolts-wanw22","name":"ברגים BOLTS "},{"@type":"ListItem","position":40,"url":"https://zy-skate-club.co.il/product/mgnym-mydh-s-1gpov4","name":"מגנים מידה S"},{"@type":"ListItem","position":41,"url":"https://zy-skate-club.co.il/product/briza-offer-or-53-mm-pro-04djyk","name":"BRIZA OFFER OR 53 MM PRO"},{"@type":"ListItem","position":42,"url":"https://zy-skate-club.co.il/product/briza-snakecat-55-mm-104a-3ufdm5","name":"BRIZA SNAKECAT 55 MM 104A"},{"@type":"ListItem","position":43,"url":"https://zy-skate-club.co.il/product/briza-playground-new-nr7gzj","name":"Briza playground new"},{"@type":"ListItem","position":44,"url":"https://zy-skate-club.co.il/product/briza-x-hypnotize-52-mm-nr4mac","name":"BRIZA X HYPNOTIZE 52 MM"},{"@type":"ListItem","position":45,"url":"https://zy-skate-club.co.il/product/mysby-bryzh-prv-drwebp","name":"מיסבי בריזה פרו"},{"@type":"ListItem","position":46,"url":"https://zy-skate-club.co.il/product/mysbym-mdgm-santo-pro-fexxj3","name":"מיסבים מדגם SANTO PRO"},{"@type":"ListItem","position":47,"url":"https://zy-skate-club.co.il/product/tsyrym-krux-bmydh-144-c8bqrk","name":"צירים Krux במידה 144"},{"@type":"ListItem","position":48,"url":"https://zy-skate-club.co.il/product/tsyrym-silver-hollow-mydh-144-6rns93","name":"צירים - Silver Hollow מידה 144"},{"@type":"ListItem","position":49,"url":"https://zy-skate-club.co.il/product/tsyrym-silver-hollow-mydh-139-jpiuuu","name":"צירים - Silver Hollow מידה 139"},{"@type":"ListItem","position":50,"url":"https://zy-skate-club.co.il/product/tsyrym-silver-hollow-mydh-139-p0kzk6","name":"צירים - Silver Hollow מידה 139"},{"@type":"ListItem","position":51,"url":"https://zy-skate-club.co.il/product/tsyrym-independent-mydh-139-n2pprf","name":"צירים Independent מידה 139"},{"@type":"ListItem","position":52,"url":"https://zy-skate-club.co.il/product/tsyrym-independent-mydh-144-u6a3hx","name":"צירים Independent מידה 144"},{"@type":"ListItem","position":53,"url":"https://zy-skate-club.co.il/product/tsyrym-independent-mydh-144-6extlx","name":"צירים Independent מידה 144"},{"@type":"ListItem","position":54,"url":"https://zy-skate-club.co.il/product/ksdh-mydh-l-61x8ln","name":"קסדה מידה L"},{"@type":"ListItem","position":55,"url":"https://zy-skate-club.co.il/product/boulevard-825-krsh-lskyytbvrd-40j7ov","name":"Boulevard -  8.25 קרש לסקייטבורד "},{"@type":"ListItem","position":56,"url":"https://zy-skate-club.co.il/product/tsyrym-independent-hollow-mydh-144-s27fhp","name":"צירים Independent Hollow מידה 144"},{"@type":"ListItem","position":57,"url":"https://zy-skate-club.co.il/product/krsh-mchbrt-snth-krvz-825-f5e6dw","name":"קרש מחברת סנטה קרוז 8.25"}]}]}</script>
     <meta property="og:type" content="website" />
   <meta property="og:locale" content="he_IL" />
   

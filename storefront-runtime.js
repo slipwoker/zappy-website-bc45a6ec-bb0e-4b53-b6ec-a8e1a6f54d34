@@ -4732,7 +4732,17 @@ function updateCartCount() {
             websiteId: websiteId,
             code: code,
             subtotal: subtotal,
-            customerEmail: customerEmail || null
+            customerEmail: customerEmail || null,
+            cartItems: (typeof cart !== 'undefined' && cart ? cart : []).map(function(item) {
+              return {
+                productId: item.productId || item.id,
+                id: item.id,
+                price: (typeof getItemPrice === 'function') ? getItemPrice(item) : item.price,
+                quantity: item.quantity,
+                quantityStep: item.quantityStep,
+                quantityUnit: item.quantityUnit
+              };
+            })
           })
         });
         
@@ -5045,6 +5055,59 @@ function updateCartCount() {
     ).slice(0, 6); // Limit to 6 results
   }
   
+  /* ZAPPY_SEARCH_RESULT_PRICE_V1 */
+  // Price shown on a search suggestion row. Follows the product card rules so
+  // the dropdown never advertises a price the shopper will not pay: the sale /
+  // seasonal / customer price with the price it replaces struck through,
+  // "Starting at" for a variant price range, nothing when the price is hidden.
+  function getSearchResultPriceHtml(p) {
+    try {
+      if (!p || (p.custom_fields && p.custom_fields.showPrice === false)) return '';
+      var money = function(n) {
+        if (typeof formatMoney === 'function') return formatMoney(n);
+        var cur = (typeof t !== 'undefined' && t && t.currency) || '';
+        return cur + (parseFloat(n) || 0).toFixed(2);
+      };
+      var struck = function(n) {
+        return ' <span class="search-result-original-price" style="text-decoration:line-through;color:var(--text-secondary,#6b7280);font-weight:400;font-size:0.85em;">' + money(n) + '</span>';
+      };
+      // Seasonal, then customer discount — each one replaces the price before it.
+      var discount = function(view) {
+        if (typeof applySeasonalToPrice === 'function') {
+          var seasonal = applySeasonalToPrice(view.price, p.id);
+          if (seasonal && seasonal.applied) { view.original = view.price; view.price = seasonal.price; }
+        }
+        if (typeof hasActiveCustomerDiscountCfg === 'function' && hasActiveCustomerDiscountCfg() && typeof applyCustomerPercentToPrice === 'function') {
+          var customer = applyCustomerPercentToPrice(view.price, p.id);
+          if (customer && customer.applied) { view.original = view.price; view.price = customer.price; }
+        }
+        return view;
+      };
+
+      var variantMin = parseFloat(p.variant_min_price);
+      var variantMax = parseFloat(p.variant_max_price);
+      var hasVariantPriceRange = parseInt(p.variant_count || 0, 10) > 1 && parseInt(p.variant_price_count || 0, 10) > 1 &&
+        isFinite(variantMin) && isFinite(variantMax) && variantMin !== variantMax;
+      if (hasVariantPriceRange) {
+        var fallbackLabel = (typeof t !== 'undefined' && t && t.startingAt) || 'Starting at';
+        var startingAt = (typeof getEcomText === 'function') ? getEcomText('startingAt', fallbackLabel) : fallbackLabel;
+        var from = discount({ price: variantMin, original: null });
+        return startingAt + ' ' + money(from.price) + (from.price !== variantMin ? struck(variantMin) : '');
+      }
+
+      var listPrice = parseFloat(p.price);
+      if (!isFinite(listPrice)) return '';
+      var salePrice = parseFloat(p.sale_price);
+      var view = (isFinite(salePrice) && salePrice < listPrice)
+        ? { price: salePrice, original: listPrice }
+        : { price: listPrice, original: null };
+      discount(view);
+      return money(view.price) + (view.original !== null && view.price < view.original ? struck(view.original) : '');
+    } catch (e) {
+      return '';
+    }
+  }
+
   function renderSearchResults(results, query) {
     const container = document.getElementById('nav-search-results');
     if (!container) return;
@@ -5072,7 +5135,7 @@ function updateCartCount() {
         (p.images?.[0] ? '<img src="' + resolveProductImageUrl(p.images[0]) + '" alt="' + p.name + '" class="search-result-img">' : '<div class="search-result-img"></div>') +
         '<div class="search-result-info">' +
           '<div class="search-result-name">' + p.name + '</div>' +
-          '<div class="search-result-price">' + t.currency + p.price + '</div>' +
+          '<div class="search-result-price">' + getSearchResultPriceHtml(p) + '</div>' +
         '</div>' +
       '</a>';
     }).join('');
@@ -5684,7 +5747,7 @@ function updateCartCount() {
     var isPreviewMode = window.location.pathname.includes('preview-fullscreen');
     
     let html = matches.slice(0, 8).map(function(p) {
-      const price = formatSearchPrice(p && p.price);
+      const price = (typeof getSearchResultPriceHtml === 'function' ? getSearchResultPriceHtml(p) : formatSearchPrice(p && p.price));
       const img = p.images && p.images[0] ? resolveProductImageUrl(p.images[0]) : '';
       var productUrl;
       if (isPreviewMode) {
@@ -11804,10 +11867,6 @@ async function loadRelatedProducts(currentProduct, t) {
 /* ZAPPY_MOBILE_MENU_TOGGLE_V3 */
 (function(){
   try {
-    if (window.__zappyMobileMenuToggleInitV3) return;
-    window.__zappyMobileMenuToggleInitV3 = true;
-    window.__zappyMobileMenuToggleInit = true; // legacy guards
-
     function menuIsOpen(menu) {
       return !!(menu && (
         menu.classList.contains('active') ||
@@ -11820,7 +11879,11 @@ async function loadRelatedProducts(currentProduct, t) {
       if (!menu) return;
       menu.classList.remove('active');
       menu.classList.remove('open');
-      menu.style.display = '';
+      // removeProperty drops a display:none !important lock. Assigning ''
+      // does too in browsers, but a later setProperty(..., 'important')
+      // wins until something removes the property again.
+      if (menu.style && menu.style.removeProperty) menu.style.removeProperty('display');
+      else menu.style.display = '';
     }
 
     function setClosedIcons(toggle) {
@@ -11933,6 +11996,340 @@ async function loadRelatedProducts(currentProduct, t) {
         }
       });
     }
+
+    // Saved hamburger workarounds call setProperty('display','none','important')
+    // on window load with no viewport check. That inline lock beats the
+    // desktop display:flex !important rule, so the links vanish above 768px.
+    // Those load listeners are often registered on DOMContentLoaded, which is
+    // after this IIFE, so a synchronous clear inside our own load listener
+    // runs too early. The timeout runs after every load listener in the turn.
+    // /* ZAPPY_DESKTOP_NAV_INLINE_HIDE_RELEASE */
+    var DESKTOP_INLINE_PROPS = ['display','visibility','opacity','position','top','left','right','bottom','width','height','max-height','overflow','overflow-y','z-index','background','padding','pointer-events'];
+
+    // null = could not read the hamburger (no getComputedStyle). Callers then
+    // fall back to the 769px query, which is correct for the stock navbar.
+    // A display:none leftover often sits before the control that is painted.
+    // display is not inherited: an inner .hamburger, or a toggle inside a
+    // display:none header, keeps its own display and must not count as shown.
+    var NAV_TOGGLE_SELECTOR = '.mobile-toggle, #mobileToggle, .menu-toggle, .hamburger, .navbar-toggle';
+    function toggleIsHidden(el) {
+      var node = el;
+      var own = true;
+      while (node && node !== document) {
+        if (node.nodeType && node.nodeType !== 1) break;
+        var cs = window.getComputedStyle(node);
+        if (!cs) return null;
+        if (cs.display === 'none') return true;
+        if (own && cs.visibility === 'hidden') return true;
+        own = false;
+        node = node.parentElement || null;
+      }
+      return false;
+    }
+    function hamburgerShown() {
+      try {
+        if (!window.getComputedStyle || !document.querySelectorAll) return null;
+        var toggles = document.querySelectorAll(NAV_TOGGLE_SELECTOR);
+        if (!toggles || !toggles.length) return false;
+        var readable = false;
+        for (var i = 0; i < toggles.length; i++) {
+          var hidden = toggleIsHidden(toggles[i]);
+          if (hidden === null) continue;
+          readable = true;
+          if (!hidden) return true;
+        }
+        return readable ? false : null;
+      } catch (e) {
+        return null;
+      }
+    }
+
+    // /* ZAPPY_NAV_MOBILE_FOLLOWS_HAMBURGER_V6 */
+    function isDesktopNav() {
+      var shown = hamburgerShown();
+      if (shown === true) return false;
+      if (shown === false) return true;
+      try {
+        return !!(window.matchMedia && window.matchMedia('(min-width: 769px)').matches);
+      } catch (e) {
+        return false;
+      }
+    }
+
+    function syncNavMobileMode() {
+      try {
+        var root = document.documentElement;
+        if (root && root.classList) {
+          if (isDesktopNav()) root.classList.remove('zappy-nav-mobile');
+          else root.classList.add('zappy-nav-mobile');
+        }
+        if (!root || isDesktopNav()) return;
+        var nav = document.querySelector('.navbar, nav.navbar');
+        if (!nav || !nav.getBoundingClientRect || !root.style || !root.style.setProperty) return;
+        var rect = nav.getBoundingClientRect();
+        if (rect && rect.bottom > 0) {
+          root.style.setProperty('--zappy-navbar-bottom', Math.round(rect.bottom) + 'px');
+        }
+      } catch (e) {}
+    }
+
+    // A phone with no <meta name="viewport"> lays out around 980px and then
+    // scales the page down. min-width:769px is true there, so a desktop-row
+    // rule paints every nav link into one crushed bar. Real desktop windows
+    // still get that row. Phones keep the hamburger.
+    function isPhoneLayout() {
+      try {
+        var nav = window.navigator;
+        var ua = (nav && nav.userAgent) || '';
+        if (/iPhone|iPod|Android.+Mobile|webOS|BlackBerry|IEMobile|Opera Mini/i.test(ua)) return true;
+        if (/Mobile/.test(ua) && /CriOS|FxiOS|EdgiOS/.test(ua)) return true;
+        var vv = window.visualViewport;
+        if (vv && typeof vv.scale === 'number' && vv.scale > 0 && vv.scale < 0.85) return true;
+        var screenObj = window.screen;
+        var shortSide = screenObj ? Math.min(screenObj.width || 0, screenObj.height || 0) : 0;
+        if (nav && nav.maxTouchPoints > 0 && shortSide > 0 && shortSide <= 500) return true;
+      } catch (e) {}
+      return false;
+    }
+
+    function ensureViewportMeta() {
+      try {
+        var existing = document.querySelector ? document.querySelector('meta[name="viewport"]') : null;
+        if (existing && String(existing.tagName || '').toLowerCase() === 'meta') return;
+        if (!document.createElement) return;
+        var meta = document.createElement('meta');
+        if (meta.setAttribute) {
+          meta.setAttribute('name', 'viewport');
+          meta.setAttribute('content', 'width=device-width, initial-scale=1');
+        }
+        var head = document.head || document.documentElement;
+        if (!head) return;
+        if (head.insertBefore) head.insertBefore(meta, head.firstChild || null);
+        else if (head.appendChild) head.appendChild(meta);
+      } catch (e) {}
+    }
+
+    // A site stylesheet can keep the hamburger up past 768px (proces.co.il
+    // uses 991px). That paints a phone icon, the logo, and a hamburger with
+    // the links hidden. A desktop window above the phone breakpoint gets the
+    // desktop row, and the More menu takes whatever does not fit.
+    function ensureDesktopRowCss() {
+      try {
+        if (!document.getElementById) return;
+        var existing = document.getElementById('zappy-desktop-nav-row');
+        if (isPhoneLayout()) {
+          if (existing && existing.parentNode && existing.parentNode.removeChild) {
+            existing.parentNode.removeChild(existing);
+          }
+          return;
+        }
+        if (existing || !document.createElement) return;
+        var style = document.createElement('style');
+        style.id = 'zappy-desktop-nav-row';
+        // display:flex alone leaves a 991px drawer (fixed, column, full size)
+        // painted open after the hamburger is hidden. Reset that geometry,
+        // including .active/.open, which outranks a selector that omits them.
+        style.textContent = '@media (min-width:769px){'
+          + 'html body .navbar .nav-menu,html body .navbar .nav-menu.active,html body .navbar .nav-menu.open,html body .navbar #navMenu,html body .navbar #navMenu.active,html body .navbar #navMenu.open{'
+          + 'display:flex!important;position:static!important;inset:auto!important;flex-direction:row!important;flex-wrap:nowrap!important;align-items:center!important;'
+          + 'width:auto!important;max-width:none!important;height:auto!important;max-height:none!important;overflow:visible!important;transform:none!important;z-index:auto!important;}'
+          + 'html body .navbar .nav-menu>li,html body .navbar .nav-menu.active>li,html body .navbar .nav-menu.open>li,html body .navbar #navMenu>li,html body .navbar #navMenu.active>li,html body .navbar #navMenu.open>li{'
+          + 'width:auto!important;max-width:none!important;height:auto!important;}'
+          + 'html body .navbar .nav-menu>li>a,html body .navbar #navMenu>li>a{display:inline-flex!important;width:auto!important;white-space:nowrap!important;}'
+          + 'html body .navbar .nav-cta-container,html body .navbar .lang-switcher{display:flex!important;}'
+          + 'html body .navbar .mobile-toggle,html body .navbar .phone-header-btn,html body .navbar #mobileToggle{display:none!important;}'
+          + 'html body .navbar .nav-right-group{display:flex!important;}'
+          + '}';
+        var parent = document.head || document.documentElement;
+        if (!parent || !parent.appendChild) return;
+        parent.appendChild(style);
+      } catch (e) {}
+    }
+
+    function ensureDrawerCss() {
+      try {
+        if (!document.getElementById || !document.createElement) return;
+        if (document.getElementById('zappy-nav-mobile-drawer')) return;
+        var style = document.createElement('style');
+        style.id = 'zappy-nav-mobile-drawer';
+        // Phone submenus open with a parent .open class or .mobile-expanded.
+        // The collapsed-submenu lock is only for the 769px gap, where the
+        // existing chevron runtime has stepped aside. An ID hide at every
+        // width beats .zappy-products-dropdown.open and
+        // .menu-item-has-children.open and leaves those dropdowns shut.
+        style.textContent = ''
+          + 'html.zappy-nav-mobile .navbar #navMenu.active,html.zappy-nav-mobile .navbar #navMenu.open,html.zappy-nav-mobile .navbar .nav-menu.active,html.zappy-nav-mobile .navbar .nav-menu.open{'
+          + 'position:fixed!important;top:var(--zappy-navbar-bottom,70px)!important;left:0!important;right:0!important;width:100%!important;max-width:100%!important;'
+          + 'height:calc(100dvh - var(--zappy-navbar-bottom,70px))!important;max-height:none!important;margin:0!important;padding:12px 0 32px!important;'
+          + 'display:block!important;flex-direction:column!important;flex-wrap:nowrap!important;overflow-x:hidden!important;overflow-y:auto!important;'
+          + 'z-index:10000!important;box-sizing:border-box!important;opacity:1!important;visibility:visible!important;pointer-events:auto!important;transform:none!important}'
+          + 'html.zappy-nav-mobile .navbar #navMenu.active>li,html.zappy-nav-mobile .navbar #navMenu.open>li,html.zappy-nav-mobile .navbar .nav-menu.active>li,html.zappy-nav-mobile .navbar .nav-menu.open>li{'
+          + 'display:block!important;width:100%!important;max-width:100%!important;position:static!important;float:none!important;transform:none!important}'
+          + 'html.zappy-nav-mobile .navbar #navMenu.active>li>a,html.zappy-nav-mobile .navbar #navMenu.open>li>a,html.zappy-nav-mobile .navbar .nav-menu.active>li>a,html.zappy-nav-mobile .navbar .nav-menu.open>li>a{'
+          + 'display:block!important;width:100%!important;box-sizing:border-box!important;padding:14px 20px!important;white-space:normal!important}'
+          + 'html.zappy-nav-mobile .navbar #navMenu.active>li:has(>.sub-menu),html.zappy-nav-mobile .navbar .nav-menu.active>li:has(>.sub-menu){'
+          + 'display:flex!important;flex-wrap:wrap!important;align-items:center!important}'
+          + '@media (min-width: 769px){'
+          + 'html.zappy-nav-mobile .navbar #navMenu.active .sub-menu:not(.mobile-expanded),html.zappy-nav-mobile .navbar .nav-menu.active .sub-menu:not(.mobile-expanded){'
+          + 'display:none!important;visibility:hidden!important;opacity:0!important;position:static!important;height:0!important;max-height:0!important;overflow:hidden!important;pointer-events:none!important;transform:none!important}'
+          + '}'
+          + 'html.zappy-nav-mobile .navbar #navMenu.active .zappy-products-dropdown.open > .sub-menu,html.zappy-nav-mobile .navbar #navMenu.active .zappy-products-dropdown.open .sub-menu,html.zappy-nav-mobile .navbar #navMenu.active .menu-item-has-children.open > .sub-menu,html.zappy-nav-mobile .navbar .nav-menu.active .zappy-products-dropdown.open .sub-menu,html.zappy-nav-mobile .navbar .nav-menu.active .menu-item-has-children.open > .sub-menu{'
+          + 'display:block!important;visibility:visible!important;opacity:1!important;position:static!important;height:auto!important;max-height:none!important;overflow:visible!important;pointer-events:auto!important}'
+          + 'html.zappy-nav-mobile .navbar #navMenu.active .sub-menu.mobile-expanded,html.zappy-nav-mobile .navbar .nav-menu.active .sub-menu.mobile-expanded{'
+          + 'display:block!important;visibility:visible!important;opacity:1!important;position:static!important;height:auto!important;max-height:none!important;max-width:none!important;overflow:visible!important;pointer-events:auto!important;transform:none!important;width:100%!important;flex:0 0 100%!important;left:auto!important;right:auto!important;top:auto!important}'
+          + 'html.zappy-nav-mobile .navbar #navMenu.active>li>.mobile-submenu-toggle,html.zappy-nav-mobile .navbar .nav-menu.active>li>.mobile-submenu-toggle{'
+          + 'display:inline-flex!important;align-items:center!important;justify-content:center!important;width:44px!important;height:44px!important;border:0!important;background:transparent!important;color:inherit!important;cursor:pointer!important}';
+        var parent = document.head || document.documentElement;
+        if (!parent || !parent.appendChild) return;
+        parent.appendChild(style);
+      } catch (e) {}
+    }
+
+    // Between 769px and a site-raised hamburger breakpoint the storefront
+    // submenu runtime still thinks it is desktop and never builds chevrons.
+    // Only that gap is owned here; at <=768 the existing runtime keeps them.
+    function ensureGapSubmenuToggles() {
+      try {
+        var wide = false;
+        try {
+          wide = !!(window.matchMedia && window.matchMedia('(min-width: 769px)').matches);
+        } catch (e) {}
+        var existing = [];
+        if (document.querySelectorAll) {
+          existing = document.querySelectorAll('.mobile-submenu-toggle[data-zappy-runtime="nav-mobile"]');
+        }
+        if (isDesktopNav() || !wide) {
+          for (var r = 0; r < existing.length; r++) {
+            if (existing[r] && existing[r].parentNode) existing[r].parentNode.removeChild(existing[r]);
+          }
+          return;
+        }
+        if (!document.createElement || !document.querySelectorAll) return;
+        var items = document.querySelectorAll('#navMenu > li, .navbar .nav-menu > li');
+        for (var i = 0; i < items.length; i++) {
+          var item = items[i];
+          if (!item || !item.querySelector) continue;
+          var submenu = item.querySelector(':scope > .sub-menu') || item.querySelector('.sub-menu');
+          if (!submenu) continue;
+          if (item.querySelector(':scope > .mobile-submenu-toggle, :scope > .mobile-submenu-toggle')) continue;
+          if (item.querySelector('.mobile-submenu-toggle')) continue;
+          var btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'mobile-submenu-toggle';
+          btn.setAttribute('data-zappy-runtime', 'nav-mobile');
+          btn.setAttribute('aria-expanded', 'false');
+          btn.setAttribute('aria-label', 'Open submenu');
+          btn.textContent = '\u25BE';
+          var link = item.querySelector(':scope > a, :scope > .menu-group-title') || item.querySelector('a');
+          if (link && link.parentNode === item && link.nextSibling) item.insertBefore(btn, link.nextSibling);
+          else item.appendChild(btn);
+        }
+      } catch (e) {}
+    }
+
+    function releaseDesktopNavInlineHide() {
+      if (!isDesktopNav() || !document.querySelectorAll) return;
+      var menus = document.querySelectorAll('#navMenu, .navbar .nav-menu, .navbar .navbar-menu');
+      for (var i = 0; i < menus.length; i++) {
+        var menu = menus[i];
+        if (!menu || !menu.style || !menu.style.getPropertyValue) continue;
+        var display = (menu.style.getPropertyValue('display') || '').replace(/^\s+|\s+$/g, '');
+        var position = (menu.style.getPropertyValue('position') || '').replace(/^\s+|\s+$/g, '');
+        if (display !== 'none' && display !== 'block' && position !== 'fixed') continue;
+        for (var p = 0; p < DESKTOP_INLINE_PROPS.length; p++) {
+          menu.style.removeProperty(DESKTOP_INLINE_PROPS[p]);
+        }
+      }
+    }
+
+    function isMobileNav() {
+      return !isDesktopNav();
+    }
+
+    // Merchant scripts stack several hamburger handlers and clone the button,
+    // so a listener on the node itself is gone by the time of the click and
+    // the survivors disagree (one paints the X, another locks display:none).
+    // A document capture listener registered while this file evaluates runs
+    // before those DOMContentLoaded handlers and is the only one that runs.
+    function bindMobileToggleCapture() {
+      if (window.__zappyMobileToggleCapture) return;
+      window.__zappyMobileToggleCapture = true;
+      document.addEventListener('click', function(e) {
+        if (!e || !e.target || !e.target.closest) return;
+        var subToggle = e.target.closest('.mobile-submenu-toggle');
+        if (subToggle && subToggle.getAttribute && subToggle.getAttribute('data-zappy-runtime') === 'nav-mobile') {
+          var owner = subToggle.parentNode;
+          var submenu = owner && owner.querySelector ? owner.querySelector('.sub-menu') : null;
+          if (!submenu || !submenu.classList) return;
+          if (e.preventDefault) e.preventDefault();
+          if (e.stopPropagation) e.stopPropagation();
+          var expanded = submenu.classList.contains('mobile-expanded');
+          if (expanded) submenu.classList.remove('mobile-expanded');
+          else submenu.classList.add('mobile-expanded');
+          if (subToggle.setAttribute) subToggle.setAttribute('aria-expanded', expanded ? 'false' : 'true');
+          return;
+        }
+        syncNavMobileMode();
+        if (!isMobileNav()) return;
+        var toggle = e.target.closest(NAV_TOGGLE_SELECTOR);
+        if (!toggle) return;
+        var navMenu = document.querySelector('#navMenu, .navbar .nav-menu, .navbar .navbar-menu');
+        if (!navMenu) return;
+        if (e.preventDefault) e.preventDefault();
+        if (e.stopPropagation) e.stopPropagation();
+        if (e.stopImmediatePropagation) e.stopImmediatePropagation();
+
+        if (menuIsOpen(navMenu)) {
+          closeMenu(navMenu);
+          setClosedIcons(toggle);
+          if (toggle.setAttribute) toggle.setAttribute('aria-expanded', 'false');
+          if (document.body && document.body.style) document.body.style.overflow = '';
+        } else {
+          navMenu.classList.add('active');
+          navMenu.classList.remove('open');
+          if (navMenu.style && navMenu.style.setProperty) {
+            navMenu.style.setProperty('display', 'block', 'important');
+          } else {
+            navMenu.style.display = 'block';
+          }
+          setOpenIcons(toggle);
+          if (toggle.setAttribute) toggle.setAttribute('aria-expanded', 'true');
+          if (document.body && document.body.style) document.body.style.overflow = 'hidden';
+        }
+      }, true);
+    }
+
+    function armDesktopNavRelease() {
+      if (window.__zappyDesktopNavInlineHideRelease) return;
+      window.__zappyDesktopNavInlineHideRelease = true;
+      function afterLoadLocks() {
+        syncNavMobileMode();
+        releaseDesktopNavInlineHide();
+        ensureGapSubmenuToggles();
+        setTimeout(function() {
+          syncNavMobileMode();
+          releaseDesktopNavInlineHide();
+          ensureGapSubmenuToggles();
+        }, 0);
+      }
+      window.addEventListener('load', afterLoadLocks);
+      window.addEventListener('resize', afterLoadLocks);
+      if (document.readyState === 'complete') afterLoadLocks();
+    }
+
+    // Arm even when an older V3 already bound the hamburger. That copy
+    // returns before this release exists; a second append must still undo
+    // the desktop lock.
+    ensureViewportMeta();
+    ensureDesktopRowCss();
+    ensureDrawerCss();
+    bindMobileToggleCapture();
+    armDesktopNavRelease();
+    try { window.dispatchEvent(new Event('resize')); } catch (e) {}
+
+    if (window.__zappyMobileMenuToggleInitV3) return;
+    window.__zappyMobileMenuToggleInitV3 = true;
+    window.__zappyMobileMenuToggleInit = true; // legacy guards
 
     if (document.readyState === 'loading') {
       document.addEventListener('DOMContentLoaded', function() { initMobileToggle(); initPhoneButton(); }, { once: true });
@@ -12703,6 +13100,30 @@ function fixContrast(){
   } catch (e) {}
 })();
 /* END ZAPPY_CONTACT_FORM_PREVENT_DEFAULT */
+
+/* ZAPPY_PRIVACY_CONSENT_CHECKBOX_V1 */
+(function(){
+  var marker = 'ZAPPY_PRIVACY_CONSENT_CHECKBOX_V1';
+  function restore(root) {
+    if (!root || !root.querySelectorAll) return;
+    var labels = root.querySelectorAll('.privacy-consent-label');
+    for (var i = 0; i < labels.length; i++) {
+      var label = labels[i];
+      if (!label || (label.querySelector && label.querySelector('input[type="checkbox"]'))) continue;
+      var input = document.createElement('input');
+      input.type = 'checkbox';
+      input.name = 'privacy_consent';
+      input.className = 'privacy-consent-checkbox';
+      input.required = true;
+      input.setAttribute('data-zappy-consent', marker);
+      if (label.insertBefore) label.insertBefore(input, label.firstChild || null);
+    }
+  }
+  function arm() { restore(document); }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', arm);
+  else arm();
+})();
+/* END ZAPPY_PRIVACY_CONSENT_CHECKBOX_V1 */
 
 
 /* ZAPPY_PUBLISHED_GRID_CENTERING_V2 */
@@ -14101,6 +14522,48 @@ function fixContrast(){
       if (typeof _origAfter === 'function') { try { _origAfter(scope); } catch (e3) {} }
       window.zappyRefreshCardTagColors(scope);
     };
+  } catch (e) {}
+})();
+
+
+/* ZAPPY_MOBILE_CARD_TAGS_V1 */
+;(function(){
+  try {
+    if (window.__zappyMobileCardTagsInit) return;
+    window.__zappyMobileCardTagsInit = true;
+
+    function relocate(scope) {
+      try {
+        var root = scope && scope.querySelectorAll ? scope : document;
+        root.querySelectorAll('.product-card[data-product-id]').forEach(function(card) {
+          var content = card.querySelector('.card-content');
+          if (!content || content.querySelector('.product-tags-inline')) return;
+          var media = card.querySelector('.product-card-media');
+          var overlay = media && media.querySelector('.product-tags:not(.product-tags-inline)');
+          if (!overlay) return;
+          var clone = overlay.cloneNode(true);
+          if (clone.classList) clone.classList.add('product-tags-inline');
+          else clone.className = (clone.className ? clone.className + ' ' : '') + 'product-tags-inline';
+          var h3 = content.querySelector('h3');
+          if (h3 && h3.nextSibling) content.insertBefore(clone, h3.nextSibling);
+          else if (h3) content.appendChild(clone);
+          else content.insertBefore(clone, content.firstChild);
+        });
+      } catch (e) {}
+    }
+
+    window.__zappyRelocateMobileCardTags = relocate;
+
+    var _origAfter = window.zappyAfterCardsRendered;
+    window.zappyAfterCardsRendered = function(scope) {
+      if (typeof _origAfter === 'function') { try { _origAfter(scope); } catch (e0) {} }
+      relocate(scope);
+    };
+
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', function() { relocate(); });
+    else relocate();
+    setTimeout(function() { relocate(); }, 500);
+    setTimeout(function() { relocate(); }, 1500);
   } catch (e) {}
 })();
 
@@ -16241,7 +16704,12 @@ function fixContrast(){
             }
           }
           var priceEl = block.querySelector('.shipping-price.free');
-          if (priceEl) priceEl.textContent = getText('free');
+          if (priceEl) {
+            // Free-shipping methods may carry the struck-through original price
+            // next to the label; translate only the label, keep the price.
+            var freeLabelEl = priceEl.querySelector('.shipping-free-label') || priceEl;
+            freeLabelEl.textContent = getText('free');
+          }
           var addressEl = block.querySelector('.shipping-address');
           var addressText = formatPickupAddress(method);
           if (addressEl && addressText) addressEl.textContent = addressText;
@@ -16864,12 +17332,12 @@ function fixContrast(){
   // declaration merging that was eating the standalone CSS injection.
   function ensureRuntimeCssInjected() {
     var existing = document.getElementById('zappy-ecom-routing-runtime-css');
-    if (existing && existing.getAttribute('data-v') === '33') return;
+    if (existing && existing.getAttribute('data-v') === '34') return;
     if (existing) existing.remove();
     var style = document.createElement('style');
     style.id = 'zappy-ecom-routing-runtime-css';
     style.setAttribute('data-zappy-runtime', 'ecom-routing');
-    style.setAttribute('data-v', '33');
+    style.setAttribute('data-v', '34');
     style.textContent =
       '@media (min-width: 769px){' +
         'html[dir="ltr"] .nav-container > .nav-brand,body[dir="ltr"] .nav-container > .nav-brand,html[dir="ltr"] .nav-right-group > .nav-brand,body[dir="ltr"] .nav-right-group > .nav-brand{order:-1!important}' +
@@ -16925,7 +17393,7 @@ function fixContrast(){
         '#navMenu.active,#navMenu.open,.nav-menu.active,.nav-menu.open{display:flex!important;flex-direction:column!important;flex-wrap:nowrap!important;overflow-x:hidden!important;overflow-y:auto!important}' +
         '#navMenu.active>li,#navMenu.open>li,.nav-menu.active>li,.nav-menu.open>li{position:static!important;width:100%!important;max-width:100%!important;flex:0 0 auto!important;top:auto!important;bottom:auto!important;left:auto!important;right:auto!important;inset:auto!important;transform:none!important}' +
         '#navMenu .sub-menu,.nav-menu .sub-menu,.navbar .sub-menu,.zappy-products-dropdown>.sub-menu,.nav-menu .zappy-products-dropdown>.sub-menu,.nav-menu.active .zappy-products-dropdown>.sub-menu,.nav-menu.active .zappy-products-dropdown .sub-menu,#navMenu li:hover>.sub-menu,.nav-menu li:hover>.sub-menu,.navbar li:hover>.sub-menu,#navMenu li:focus-within>.sub-menu,.nav-menu li:focus-within>.sub-menu{display:none!important;visibility:hidden!important;opacity:0!important;height:0!important;max-height:0!important;overflow:hidden!important;pointer-events:none!important;position:static!important;transform:none!important}' +
-        '#navMenu .sub-menu.mobile-expanded,.nav-menu .sub-menu.mobile-expanded,.navbar .sub-menu.mobile-expanded,.zappy-products-dropdown>.sub-menu.mobile-expanded,.nav-menu.active .zappy-products-dropdown>.sub-menu.mobile-expanded,.nav-menu.active .zappy-products-dropdown .sub-menu.mobile-expanded{display:block!important;visibility:visible!important;opacity:1!important;height:auto!important;max-height:none!important;overflow:visible!important;pointer-events:auto!important;position:static!important;transform:none!important;width:100%!important;left:auto!important;right:auto!important;top:auto!important;float:none!important}' +
+        '#navMenu .sub-menu.mobile-expanded,.nav-menu .sub-menu.mobile-expanded,.navbar .sub-menu.mobile-expanded,.zappy-products-dropdown>.sub-menu.mobile-expanded,.nav-menu.active .zappy-products-dropdown>.sub-menu.mobile-expanded,.nav-menu.active .zappy-products-dropdown .sub-menu.mobile-expanded,#navMenu li:hover>.sub-menu.mobile-expanded,#navMenu li:focus-within>.sub-menu.mobile-expanded,.nav-menu li:hover>.sub-menu.mobile-expanded,.nav-menu li:focus-within>.sub-menu.mobile-expanded,.navbar li:hover>.sub-menu.mobile-expanded,.navbar li:focus-within>.sub-menu.mobile-expanded{display:block!important;visibility:visible!important;opacity:1!important;height:auto!important;max-height:none!important;overflow:visible!important;pointer-events:auto!important;position:static!important;transform:none!important;width:100%!important;left:auto!important;right:auto!important;top:auto!important;float:none!important}' +
       '}';
     (document.head || document.documentElement).appendChild(style);
   }
@@ -18145,7 +18613,7 @@ function withConsent(category, callback) {
              flattened submenus used to set pointer-events:auto and re-enable
              hit-testing under an invisible More panel (hover 100px+ below
              still opened עוד). */
-          '.navbar .zappy-nav-more-item>.sub-menu{display:block!important;left:auto!important;right:0!important;min-width:200px!important;opacity:0!important;visibility:hidden!important;pointer-events:none!important;transform:translateY(6px);transition:opacity .18s ease,visibility .18s ease,transform .18s ease;}' +
+          '.navbar .zappy-nav-more-item>.sub-menu{position:absolute!important;top:100%!important;z-index:100001!important;display:block!important;left:auto!important;right:0!important;min-width:200px!important;opacity:0!important;visibility:hidden!important;pointer-events:none!important;transform:translateY(6px);transition:opacity .18s ease,visibility .18s ease,transform .18s ease;}' +
           /* Keep right:0 in RTL too. The old left:0 flip made the panel grow
              rightward over the nav links; on RTL More sits on the left of the
              item cluster so the panel must open left under עוד. */
@@ -18667,10 +19135,11 @@ function withConsent(category, callback) {
   } catch (e) {}
 })();
 
-/* ZAPPY_NAV_MORE_POINTER_FIX_V4 */
+/* ZAPPY_NAV_MORE_POINTER_FIX_V5 */
 (function(){
   try {
-    if (window.__zappyNavMorePointerFixV4) return;
+    if (window.__zappyNavMorePointerFixV5) return;
+    window.__zappyNavMorePointerFixV5 = true;
     window.__zappyNavMorePointerFixV4 = true;
     window.__zappyNavMorePointerFixV3 = true;
     window.__zappyNavMorePointerFixV2 = true;
@@ -18694,6 +19163,7 @@ function withConsent(category, callback) {
            + overflow-y:auto (which promotes overflow-x:auto) → horizontal
            scrollbar on long Hebrew nested titles. */
         'html body .navbar .zappy-nav-more-item > .sub-menu{' +
+          'position:absolute!important;top:100%!important;z-index:100001!important;' +
           'width:min(420px,calc(100vw - 24px))!important;max-width:min(420px,calc(100vw - 24px))!important;' +
           'overflow-x:hidden!important;overflow-y:auto!important;box-sizing:border-box!important;' +
         '}' +
@@ -18845,6 +19315,9 @@ function withConsent(category, callback) {
         attributeFilter: ['style', 'data-zappy-more-flattened']
       });
     }
+    // The overflow runtime may already have measured the in-flow panel and
+    // pinned the menu width. A resize re-runs that pass with the panel absolute.
+    try { window.dispatchEvent(new Event('resize')); } catch (e2) {}
   } catch (e) {}
 })();
 
@@ -19491,6 +19964,175 @@ if (typeof zappyI18n !== 'undefined' && typeof zappyI18n.onLanguageChange === 'f
 /* ZAPPY_ECOM_STARTUP_PERF_GUARDS_V4 */
 
 /* ZAPPY_ECOM_STARTUP_PERF_GUARDS_V1 */
+
+/* ZAPPY_SEASONAL_CARD_PRICE_V1 */
+;(function() {
+  if (window.__zappySeasonalCardPriceV1) return;
+  window.__zappySeasonalCardPriceV1 = true;
+
+  function eligible(d) {
+    if (!d) return false;
+    if (d.type === 'free_shipping') return false;
+    if (parseFloat(d.min_order_amount) > 0) return false;
+    return d.type === 'percentage' || d.type === 'fixed';
+  }
+
+  function matchProduct(d, productId) {
+    if (!eligible(d) || !productId) return false;
+    if (d.applies_to === 'all') return true;
+    var ids = d.product_ids || [];
+    if (!ids.length) return true;
+    return ids.indexOf(productId) !== -1 || ids.indexOf(String(productId)) !== -1;
+  }
+
+  function applyOne(base, d) {
+    var p = parseFloat(base);
+    if (!(p > 0) || !d) return p;
+    if (d.type === 'percentage') return p * (1 - (parseFloat(d.value) || 0) / 100);
+    if (d.type === 'fixed') return Math.max(0, p - (parseFloat(d.value) || 0));
+    return p;
+  }
+
+  function pick(productId) {
+    var list = window.__zappySeasonalDiscounts || [];
+    for (var i = 0; i < list.length; i++) {
+      if (matchProduct(list[i], productId)) return list[i];
+    }
+    return null;
+  }
+
+  function format(n) {
+    if (typeof formatMoney === 'function') return formatMoney(n);
+    if (typeof window.formatMoney === 'function') return window.formatMoney(n);
+    return String(n);
+  }
+
+  function parsePrice(el) {
+    if (!el) return NaN;
+    var existing = el.getAttribute('data-base-price');
+    if (existing) return parseFloat(existing);
+    var t = (el.textContent || '').replace(/[^0-9.,-]/g, '').replace(',', '.');
+    return parseFloat(t);
+  }
+
+  function applyCards() {
+    var cards = document.querySelectorAll('[data-product-id]');
+    cards.forEach(function(card) {
+      if (card.getAttribute('data-seasonal-applied') === '1') return;
+      var pid = card.getAttribute('data-product-id');
+      var d = pick(pid);
+      if (!d) return;
+      var priceEl = card.querySelector('.price, .product-price, [data-price]');
+      if (!priceEl || priceEl.getAttribute('data-seasonal-applied') === '1') return;
+      var base = parsePrice(priceEl);
+      if (!(base > 0)) return;
+      var next = applyOne(base, d);
+      if (!(next < base)) return;
+      if (!priceEl.getAttribute('data-base-price')) priceEl.setAttribute('data-base-price', String(base));
+      var wrap = priceEl;
+      if (!wrap.querySelector('.original-price, .price-original, s')) {
+        var orig = document.createElement('span');
+        orig.className = 'original-price';
+        orig.style.textDecoration = 'line-through';
+        orig.style.opacity = '0.6';
+        orig.style.marginInlineEnd = '0.4em';
+        orig.textContent = format(base);
+        wrap.insertBefore(orig, wrap.firstChild);
+      }
+      var current = wrap.querySelector('.price-current') || wrap;
+      if (current === wrap) {
+        var nodes = Array.prototype.slice.call(wrap.childNodes);
+        nodes.forEach(function(n) {
+          if (n.nodeType === 3) n.textContent = '';
+        });
+        var live = wrap.querySelector('.zappy-seasonal-live-price');
+        if (!live) {
+          live = document.createElement('span');
+          live.className = 'zappy-seasonal-live-price';
+          wrap.appendChild(live);
+        }
+        live.textContent = format(next);
+      } else {
+        current.textContent = format(next);
+      }
+      priceEl.setAttribute('data-seasonal-applied', '1');
+      card.setAttribute('data-seasonal-applied', '1');
+    });
+  }
+
+  function applyDetail() {
+    var root = document.getElementById('product-detail') || document.querySelector('.product-detail, [data-product-detail]');
+    if (!root || root.getAttribute('data-seasonal-applied') === '1') return;
+    var pid = root.getAttribute('data-product-id')
+      || (window.currentProduct && window.currentProduct.id)
+      || ((window.location.pathname.match(/\/product\/([^/?#]+)/) || [])[1]);
+    var d = pick(pid);
+    if (!d) return;
+    var priceEl = root.querySelector('#product-price-display, .price-current, .product-price, [data-price], .current-price');
+    if (!priceEl || priceEl.getAttribute('data-seasonal-applied') === '1') return;
+    var base = parsePrice(priceEl);
+    if (!(base > 0)) return;
+    var next = applyOne(base, d);
+    if (!(next < base)) return;
+    if (!priceEl.getAttribute('data-base-price')) priceEl.setAttribute('data-base-price', String(base));
+    if (!root.querySelector('.original-price, .price-original, s')) {
+      var orig = document.createElement('span');
+      orig.className = 'original-price';
+      orig.style.textDecoration = 'line-through';
+      orig.style.opacity = '0.6';
+      orig.style.marginInlineEnd = '0.4em';
+      orig.textContent = format(base);
+      if (priceEl.parentElement) priceEl.parentElement.insertBefore(orig, priceEl);
+    }
+    priceEl.textContent = format(next);
+    priceEl.setAttribute('data-seasonal-applied', '1');
+    root.setAttribute('data-seasonal-applied', '1');
+  }
+
+  function refresh() {
+    try { applyCards(); } catch (e) {}
+    try { applyDetail(); } catch (e) {}
+    try { if (typeof refreshProductListingAfterDiscount === 'function') refreshProductListingAfterDiscount(); } catch (e) {}
+    try {
+      if (typeof window.__zappyScheduleDynamicProductGridsDiscountRefresh === 'function') {
+        window.__zappyScheduleDynamicProductGridsDiscountRefresh();
+      }
+    } catch (e) {}
+  }
+
+  function boot() {
+    if (window.__zappySeasonalDiscounts && window.__zappySeasonalDiscounts.length) {
+      refresh();
+      return;
+    }
+    var wid = window.ZAPPY_WEBSITE_ID;
+    var base = window.ZAPPY_API_BASE || '';
+    if (!wid) return;
+    fetch(base + '/api/ecommerce/storefront/seasonal-discounts?websiteId=' + encodeURIComponent(wid))
+      .then(function(r) { return r.ok ? r.json() : null; })
+      .then(function(data) {
+        if (!data) return;
+        window.__zappySeasonalDiscounts = data.data || data.discounts || [];
+        refresh();
+      })
+      .catch(function() {});
+  }
+
+  var prevFetch = window.fetchSeasonalDiscounts;
+  if (typeof prevFetch === 'function') {
+    window.fetchSeasonalDiscounts = function() {
+      var ret = prevFetch.apply(this, arguments);
+      if (ret && typeof ret.then === 'function') {
+        return ret.then(function(v) { refresh(); return v; });
+      }
+      refresh();
+      return ret;
+    };
+  }
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
+  else boot();
+})();
 
 /* ZAPPY_CART_BUNDLE_DISCOUNT_V4 */
 ;(function() {
